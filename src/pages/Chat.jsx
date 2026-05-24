@@ -101,6 +101,22 @@ function getChatAvatar(chat, currentUserId, byId) {
 
 function getSenderAvatar(senderId, byId) { return byId.get(String(senderId))?.user?.avatar_url || null; }
 
+function getSenderName(senderId, byId, chat) {
+  // Try contacts map first
+  const contact = byId.get(String(senderId));
+  if (contact) return contact.label || contact.user?.username || contact.user?.phone || "?";
+  // Fall back to members_info on the chat object
+  const info = (chat?.members_info || []).find((m) => String(m.id) === String(senderId));
+  return info?.username || info?.phone || "?";
+}
+
+function getSenderAvatarFromChat(senderId, byId, chat) {
+  const fromContacts = byId.get(String(senderId))?.user?.avatar_url;
+  if (fromContacts) return fromContacts;
+  const info = (chat?.members_info || []).find((m) => String(m.id) === String(senderId));
+  return info?.avatar_url || null;
+}
+
 function getChatDisplayName(chat, currentUserId, byId) {
   if (!chat?.members) return "Private Chat";
   if (chat.name) return chat.name;
@@ -358,6 +374,8 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
   const [editInput, setEditInput] = useState("");
   const [editSaving, setEditSave] = useState(false);
   const [hoveredId, setHovered]   = useState(null);
+  const [ctxMenu, setCtxMenu]     = useState(null); // {msgId, x, y, msg}
+  const [confirmDialog, setConfirm] = useState(null); // {title, message, onConfirm}
   const [typingUsers, setTypingUsers] = useState(new Set());
   const typingTimers = useRef({});
   const bottomRef   = useRef(null);
@@ -451,19 +469,29 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
     finally { setEditSave(false); }
   };
 
-  const handleDeleteMessage = async (msgId) => {
-    if (!window.confirm("Delete this message?")) return;
-    try { await chatApi.delete(`/api/v1/chat/${chat.id}/messages/${msgId}`); setMessages((prev) => prev.filter((m) => String(m.id) !== String(msgId))); }
-    catch (e) { setError(extractError(e)); }
+  const handleDeleteMessage = (msgId) => {
+    setConfirm({
+      title: "Delete message",
+      message: "This message will be permanently deleted.",
+      onConfirm: async () => {
+        try { await chatApi.delete(`/api/v1/chat/${chat.id}/messages/${msgId}`); setMessages((prev) => prev.filter((m) => String(m.id) !== String(msgId))); }
+        catch (e) { setError(extractError(e)); }
+      },
+    });
   };
 
-  const handleDeleteChat = async () => {
+  const handleDeleteChat = () => {
     if (!chat?.id || deleting) return;
-    if (!window.confirm("Delete this chat?")) return;
-    setDeleting(true);
-    try { await chatApi.delete(`/api/v1/chat/${chat.id}`); setChats((prev) => prev.filter((c) => String(c.id) !== String(chat.id))); onBack(); }
-    catch (e) { setError(extractError(e)); }
-    finally { setDeleting(false); }
+    setConfirm({
+      title: "Delete chat",
+      message: "All messages will be permanently deleted.",
+      onConfirm: async () => {
+        setDeleting(true);
+        try { await chatApi.delete(`/api/v1/chat/${chat.id}`); setChats((prev) => prev.filter((c) => String(c.id) !== String(chat.id))); onBack(); }
+        catch (e) { setError(extractError(e)); }
+        finally { setDeleting(false); }
+      },
+    });
   };
 
   if (!chat) return null;
@@ -535,22 +563,21 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
           messages.map((msg) => {
             const isMine    = String(msg.sender_id) === String(currentUserId);
             const isEditing = editingMsgId === String(msg.id);
-            const isHovered = hoveredId === String(msg.id);
             return (
               <div key={msg.id} style={{ display: "flex", justifyContent: isMine ? "flex-end" : "flex-start" }}
-                onMouseEnter={() => setHovered(String(msg.id))}
-                onMouseLeave={() => setHovered(null)}>
+                onContextMenu={(e) => {
+                  if (!isMine) return;
+                  e.preventDefault();
+                  setCtxMenu({ msgId: String(msg.id), x: e.clientX, y: e.clientY, msg });
+                }}>
                 <div style={{ display: "flex", alignItems: "flex-end", gap: "8px", maxWidth: "72%", flexDirection: isMine ? "row-reverse" : "row" }}>
-                  {!isMine && <Avatar name="?" avatar={getSenderAvatar(msg.sender_id, contactsByUserId)} size={28} palettes={t.avatarPalettes} />}
+                  {!isMine && <Avatar
+                    name={getSenderName(msg.sender_id, contactsByUserId, chat)}
+                    avatar={getSenderAvatarFromChat(msg.sender_id, contactsByUserId, chat)}
+                    size={28} palettes={t.avatarPalettes}
+                  />}
                   <div style={{ position: "relative" }}>
-                    {isMine && isHovered && !isEditing && (
-                      <div style={{ position: "absolute", top: -30, right: 0, display: "flex", alignItems: "center", gap: "3px", background: t.sidebar, border: `1px solid ${t.border}`, borderRadius: "9px", padding: "4px 6px", zIndex: 10, boxShadow: t.shadow }}>
-                        <button onClick={() => startEdit(msg)} style={{ background: "none", border: "none", cursor: "pointer", color: t.textMuted, padding: "2px", display: "flex", transition: "color 0.15s" }}
-                          onMouseEnter={e => e.currentTarget.style.color = t.accent} onMouseLeave={e => e.currentTarget.style.color = t.textMuted}><PencilIcon /></button>
-                        <button onClick={() => handleDeleteMessage(msg.id)} style={{ background: "none", border: "none", cursor: "pointer", color: t.textMuted, padding: "2px", display: "flex", transition: "color 0.15s" }}
-                          onMouseEnter={e => e.currentTarget.style.color = "#e57373"} onMouseLeave={e => e.currentTarget.style.color = t.textMuted}><TrashIcon /></button>
-                      </div>
-                    )}
+
                     {isEditing ? (
                       <div style={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: "200px" }}>
                         <textarea value={editInput} onChange={(e) => setEditInput(e.target.value)}
@@ -590,6 +617,95 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
       </div>
 
       {error && <div style={{ padding: "4px 18px 8px", fontSize: "11px", color: "#e57373", flexShrink: 0 }}>{error}</div>}
+
+      {/* Confirm dialog */}
+      {confirmDialog && (
+        <>
+          <div onClick={() => setConfirm(null)} style={{ position: "fixed", inset: 0, zIndex: 998, background: t.dark ? "rgba(4,14,22,0.55)" : "rgba(6,30,41,0.2)", backdropFilter: "blur(4px)" }} />
+          <div style={{
+            position: "fixed", zIndex: 999,
+            top: "50%", left: "50%", transform: "translate(-50%, -50%)",
+            background: t.sidebar, border: `1px solid ${t.accentBorder}`,
+            borderRadius: "16px", padding: "24px 24px 20px",
+            boxShadow: t.shadow, minWidth: "280px",
+            fontFamily: "'DM Sans','Helvetica Neue',sans-serif",
+            animation: "fadeUp 0.15s ease",
+          }}>
+            <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: 700, color: t.text }}>{confirmDialog.title}</h3>
+            <p style={{ margin: "0 0 20px", fontSize: "13px", color: t.textMuted, lineHeight: 1.5 }}>{confirmDialog.message}</p>
+            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+              <button
+                onClick={() => setConfirm(null)}
+                style={{ padding: "8px 16px", borderRadius: "10px", border: `1px solid ${t.border}`, background: "none", color: t.textMuted, fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit", transition: "all 0.15s" }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; e.currentTarget.style.color = t.accent; }}
+                onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.textMuted; }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => { confirmDialog.onConfirm(); setConfirm(null); }}
+                style={{ padding: "8px 16px", borderRadius: "10px", border: "none", background: "rgba(229,115,115,0.12)", color: "#e57373", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit", transition: "all 0.15s", border: "1px solid rgba(229,115,115,0.25)" }}
+                onMouseEnter={e => e.currentTarget.style.background = "rgba(229,115,115,0.2)"}
+                onMouseLeave={e => e.currentTarget.style.background = "rgba(229,115,115,0.12)"}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Right-click context menu for own messages */}
+      {ctxMenu && (
+        <div
+          onClick={() => setCtxMenu(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 998 }}
+        />
+      )}
+      {ctxMenu && (
+        <div style={{
+          position: "fixed", zIndex: 999,
+          left: Math.min(ctxMenu.x, window.innerWidth - 150),
+          top: Math.min(ctxMenu.y, window.innerHeight - 100),
+          background: t.sidebar, border: `1px solid ${t.border}`,
+          borderRadius: "12px", overflow: "hidden",
+          boxShadow: t.shadow, minWidth: "130px",
+          fontFamily: "'DM Sans','Helvetica Neue',sans-serif",
+          animation: "fadeUp 0.12s ease",
+        }}>
+          <button
+            onClick={() => { startEdit(ctxMenu.msg); setCtxMenu(null); }}
+            style={{
+              width: "100%", padding: "10px 16px",
+              background: "none", border: "none",
+              display: "flex", alignItems: "center", gap: "10px",
+              color: t.text, fontSize: "13px", fontWeight: 500,
+              cursor: "pointer", fontFamily: "inherit", textAlign: "left",
+              transition: "background 0.15s",
+            }}
+            onMouseEnter={e => e.currentTarget.style.background = t.accentSoft}
+            onMouseLeave={e => e.currentTarget.style.background = "none"}
+          >
+            <PencilIcon /> Edit
+          </button>
+          <div style={{ height: "1px", background: t.divider }} />
+          <button
+            onClick={() => { handleDeleteMessage(ctxMenu.msgId); setCtxMenu(null); }}
+            style={{
+              width: "100%", padding: "10px 16px",
+              background: "none", border: "none",
+              display: "flex", alignItems: "center", gap: "10px",
+              color: "#e57373", fontSize: "13px", fontWeight: 500,
+              cursor: "pointer", fontFamily: "inherit", textAlign: "left",
+              transition: "background 0.15s",
+            }}
+            onMouseEnter={e => e.currentTarget.style.background = "rgba(229,115,115,0.08)"}
+            onMouseLeave={e => e.currentTarget.style.background = "none"}
+          >
+            <TrashIcon /> Delete
+          </button>
+        </div>
+      )}
 
       {/* Input */}
       <div style={{ flexShrink: 0, padding: "10px 16px 12px", borderTop: `1px solid ${t.border}`, background: t.chatBg }}>
