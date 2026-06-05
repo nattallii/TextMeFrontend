@@ -124,6 +124,12 @@ export default function Login({ onSuccess, onSwitchToRegister, theme = {} }) {
         ) : "Sign In"}
       </button>
 
+      <div style={{ textAlign: "right", marginTop: "-4px" }}>
+        <a href="/forgot-password" style={{ fontSize: "12px", color: t.accent, textDecoration: "none", fontWeight: 600 }}>
+          Forgot password?
+        </a>
+      </div>
+
       <p style={{ textAlign: "center", color: t.textMuted, fontSize: "12px", margin: 0 }}>
         No account?{" "}
         <button

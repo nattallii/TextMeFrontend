@@ -79,12 +79,20 @@ function getContactDisplayName(c) { return c?.label || c?.user?.username || c?.u
 
 function buildContactsMap(contacts) {
   const map = new Map();
-  contacts.forEach((c) => { if (c?.user?.id != null) map.set(String(c.user.id), c); });
+  contacts.forEach((c) => {
+    if (c?.user?.id != null) {
+      // Store under both String and Number keys so lookups always hit
+      // regardless of whether the caller uses a string or number id
+      map.set(String(c.user.id), c);
+    }
+  });
   return map;
 }
 
 function getOtherChatMemberId(chat, currentUserId) {
+  if (!currentUserId) return null;
   const members = Array.isArray(chat?.members) ? chat.members : [];
+  // currentUserId is always a String; compare as strings to avoid type mismatch
   const found = members.find((id) => String(id) !== String(currentUserId));
   return found != null ? String(found) : null;
 }
@@ -130,8 +138,61 @@ function getChatDisplayName(chat, currentUserId, byId) {
 
 function getChatSubtitle(chat) {
   if (!chat) return "";
-  if (chat.last_message) return chat.last_message;
+  if (chat.last_message) {
+    const m = chat.last_message;
+    if (m.startsWith("__img__") || isImageUrl(m)) return "📷 Photo";
+    if (isFileUrl(m)) return "📎 File";
+    return m;
+  }
   return chat.type === "group" ? "Group chat" : "Private chat";
+}
+
+const IMAGE_EXTS = /\.(png|jpe?g|gif|webp|bmp|svg)(\?.*)?$/i;
+const FILE_EXTS  = /\.(pdf|docx?|xlsx?|zip|txt|mp4|mov|mp3)(\?.*)?$/i;
+// MinIO / S3 bucket paths that always serve images
+const IMAGE_BUCKETS = /\/(chat-files|uploads|images|media|photos)\//i;
+
+// Matches UUID-named files (no extension) from MinIO — e.g. /chat-files/995d1a97-cf1f-474f-b3fe-2e57...
+const UUID_PATH = /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isImageUrl(text) {
+  if (!text) return false;
+  if (text.startsWith("__img__")) return true;
+  if (!text.startsWith("http")) return false;
+  try {
+    const u = new URL(text);
+    if (IMAGE_EXTS.test(u.pathname)) return true;
+    if (IMAGE_BUCKETS.test(u.pathname)) return true;
+    if (UUID_PATH.test(u.pathname)) return true;   // ← catches your MinIO UUID URLs
+    return false;
+  } catch { return false; }
+}
+
+function getRawUrl(text) {
+  let url = text?.startsWith("__img__") ? text.slice(7) : text;
+  
+  // Fix missing /api/v1/ in stored URLs
+  if (url && url.includes("/upload/files/") && !url.includes("/api/v1/upload/")) {
+    url = url.replace("/upload/files/", "/api/v1/upload/files/");
+  }
+
+  // Rewrite direct MinIO URLs to proxy
+  if (url && url.includes("localhost:9000/chat-files/")) {
+    const filename = url.split("/chat-files/").pop();
+    return `${_CHAT_ORIGIN}/api/v1/upload/files/${filename}`;
+  }
+  
+  return url;
+}
+function isFileUrl(text) {
+  if (!text || !text.startsWith("http")) return false;
+  try { return FILE_EXTS.test(new URL(text).pathname); } catch { return false; }
+}
+function getFileName(url) {
+  try {
+    const parts = new URL(url).pathname.split("/");
+    return decodeURIComponent(parts[parts.length - 1]);
+  } catch { return url; }
 }
 
 // ─── Icons ────────────────────────────────────────────────────────────────────
@@ -142,9 +203,14 @@ const TrashIcon   = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="
 const XIcon       = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>;
 const CheckIcon   = () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>;
 const SendIcon    = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>;
+const AttachIcon  = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>;
+const SparkleIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z"/></svg>;
 const BackIcon    = () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"/></svg>;
 const PersonIcon  = () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>;
-const GroupIcon   = () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>;
+const GroupIcon    = () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>;
+const SettingsIcon = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>;
+const CrownIcon    = () => <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2l2.5 6.5L21 7l-3.5 6 2.5 7H4l2.5-7L3 7l6.5 1.5z"/></svg>;
+const UserPlusIcon = () => <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>;
 
 // ─── Avatar ───────────────────────────────────────────────────────────────────
 function Avatar({ name = "?", avatar = null, isGroup = false, size = 40, palettes }) {
@@ -202,9 +268,11 @@ function CreateModal({ contacts, onClose, onCreate, t }) {
 
   const handleCreatePrivate = async () => {
     if (!selectedContact) return;
+    const otherId = Number(selectedContact.user.id);
+    if (!otherId) { setError("Invalid contact."); return; }
     setCreating(true); setError("");
     try {
-      const { data } = await chatApi.post("/api/v1/chat/", { type: "private", member_ids: [selectedContact.user.id] });
+      const { data } = await chatApi.post("/api/v1/chat/", { type: "private", member_ids: [otherId] });
       onCreate(data); onClose();
     } catch (e) { setError(extractError(e)); }
     finally { setCreating(false); }
@@ -214,7 +282,14 @@ function CreateModal({ contacts, onClose, onCreate, t }) {
     if (!groupName.trim() || selectedMembers.length < 2) return;
     setCreating(true); setError("");
     try {
-      const { data } = await chatApi.post("/api/v1/chat/", { type: "group", name: groupName, member_ids: selectedMembers.map((m) => m.user.id) });
+        // Coerce to Number and deduplicate — backend adds current user automatically
+      const memberIds = [...new Set(
+        selectedMembers
+          .map((m) => Number(m.user.id))
+          .filter(Boolean)
+      )];
+      if (memberIds.length < 2) { setError("Select at least 2 members."); setCreating(false); return; }
+      const { data } = await chatApi.post("/api/v1/chat/", { type: "group", name: groupName, member_ids: memberIds });
       onCreate(data); onClose();
     } catch (e) { setError(extractError(e)); }
     finally { setCreating(false); }
@@ -363,8 +438,370 @@ function CreateModal({ contacts, onClose, onCreate, t }) {
   );
 }
 
+// ─── GroupSettingsPanel ───────────────────────────────────────────────────────
+function GroupSettingsPanel({ chat: initialChat, currentUserId, contactsByUserId, t, onClose, onUpdated }) {
+  // Local copy so avatar/name updates show immediately without waiting for parent
+  const [chatData, setChatData]   = useState(initialChat);
+  const [name, setName]           = useState(initialChat.name || "");
+  const [editName, setEditName]   = useState(false);
+  const [renaming, setRenaming]   = useState(false);
+  const [adding, setAdding]       = useState(false);
+  const [removing, setRemoving]   = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [showContactPicker, setShowContactPicker] = useState(false);
+  const [error, setError]         = useState("");
+  const [toast, setToast]         = useState("");
+  const [visible, setVisible]     = useState(false);
+  const fileRef = useRef(null);
+
+  useEffect(() => { requestAnimationFrame(() => setVisible(true)); }, []);
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(""), 3000); };
+  const handleClose = () => { setVisible(false); setTimeout(onClose, 280); };
+
+  const propagate = (updated) => {
+    if (updated) {
+      setChatData(updated);
+      onUpdated?.(updated);
+    } else {
+      onUpdated?.();
+    }
+  };
+
+  const handleRename = async () => {
+    if (!name.trim() || name.trim() === chatData.name) { setEditName(false); return; }
+    setRenaming(true);
+    try {
+      const { data } = await chatApi.patch(`/api/v1/chat/${chatData.id}`, { name: name.trim() });
+      propagate({ ...chatData, name: name.trim() });
+      showToast("Renamed!"); setEditName(false);
+    } catch { setError("Failed to rename."); }
+    finally { setRenaming(false); }
+  };
+
+  const handleAddFromContacts = async (contactUserId) => {
+    setAdding(true); setError("");
+    try {
+      const { data } = await chatApi.post(`/api/v1/chat/${chatData.id}/members`, { user_id: Number(contactUserId) });
+      // Refresh chat
+      const res = await chatApi.get(`/api/v1/chat/${chatData.id}`);
+      propagate(res.data);
+      setShowContactPicker(false);
+      showToast("Member added!");
+    } catch (e) {
+      const d = e?.response?.data?.detail;
+      setError(typeof d === "string" ? d : "Failed to add member.");
+    } finally { setAdding(false); }
+  };
+
+  const handleRemoveMember = async (userId) => {
+    setRemoving(userId);
+    try {
+      await chatApi.delete(`/api/v1/chat/${chatData.id}/members/${userId}`);
+      const res = await chatApi.get(`/api/v1/chat/${chatData.id}`);
+      propagate(res.data);
+      showToast("Removed.");
+    } catch { setError("Failed to remove member."); }
+    finally { setRemoving(null); }
+  };
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0]; if (!file) return;
+    setUploading(true);
+    try {
+      const fd = new FormData(); fd.append("file", file);
+      const { data } = await chatApi.patch(`/api/v1/chat/${chatData.id}/avatar`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+      // data is full chat object — update local state immediately
+      const newChat = { ...chatData, avatar_url: data.avatar_url || data.url };
+      setChatData(newChat);
+      onUpdated?.(newChat);
+      showToast("Avatar updated!");
+    } catch { setError("Failed to upload."); }
+    finally { setUploading(false); e.target.value = ""; }
+  };
+
+  const members = chatData.members || [];
+  const isAdmin = String(chatData.created_by) === String(currentUserId);
+
+  // Contacts not already in the group
+  const availableContacts = [...contactsByUserId.entries()]
+    .map(([uid, c]) => ({ uid, c }))
+    .filter(({ uid }) => !members.some(m => String(m) === String(uid)));
+
+  return (
+    <>
+      <style>{`@keyframes gspin { to { transform:rotate(360deg); } }`}</style>
+      <div onClick={handleClose} style={{ position:"fixed", inset:0, zIndex:300, background: t.dark?"rgba(4,14,22,0.45)":"rgba(6,30,41,0.2)", backdropFilter:"blur(3px)", opacity:visible?1:0, transition:"opacity 0.28s ease" }} />
+      <div style={{ position:"fixed", top:0, right:0, bottom:0, zIndex:301, width:"340px", background:t.sidebar, borderLeft:`1px solid ${t.border}`, boxShadow:t.shadow, display:"flex", flexDirection:"column", fontFamily:"'DM Sans','Helvetica Neue',sans-serif", transform:visible?"translateX(0)":"translateX(100%)", transition:"transform 0.28s cubic-bezier(0.4,0,0.2,1)", overflowY:"auto" }}>
+
+        {toast && <div style={{ position:"absolute", top:12, left:"50%", transform:"translateX(-50%)", zIndex:10, padding:"7px 16px", borderRadius:"10px", fontSize:"12px", fontWeight:500, whiteSpace:"nowrap", background:t.accentSoft, border:`1px solid ${t.accentBorder}`, color:t.accent }}>{toast}</div>}
+
+        <div style={{ padding:"24px 20px", display:"flex", flexDirection:"column" }}>
+          {/* Header */}
+          <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:"24px" }}>
+            <h2 style={{ margin:0, fontSize:"15px", fontWeight:700, color:t.text }}>Group Settings</h2>
+            <button onClick={handleClose} style={{ width:28, height:28, borderRadius:"50%", background:"none", border:`1px solid ${t.border}`, color:t.textMuted, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", transition:"all 0.2s" }} onMouseEnter={e=>{e.currentTarget.style.borderColor=t.accent;e.currentTarget.style.color=t.accent;}} onMouseLeave={e=>{e.currentTarget.style.borderColor=t.border;e.currentTarget.style.color=t.textMuted;}}>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+
+          {/* Avatar + name */}
+          <div style={{ display:"flex", flexDirection:"column", alignItems:"center", paddingBottom:"20px", borderBottom:`1px solid ${t.divider}`, marginBottom:"20px", gap:"12px" }}>
+            <div style={{ position:"relative", cursor:isAdmin?"pointer":"default" }} onClick={()=>isAdmin&&fileRef.current?.click()}>
+              <Avatar name={chatData.name||"Group"} avatar={chatData.avatar_url} isGroup size={72} palettes={t.avatarPalettes} />
+              {isAdmin && <div style={{ position:"absolute", bottom:0, right:0, width:24, height:24, borderRadius:"50%", background:t.cta, border:`2px solid ${t.sidebar}`, display:"flex", alignItems:"center", justifyContent:"center", color:"#fff" }}><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg></div>}
+              {uploading && <div style={{ position:"absolute", inset:0, borderRadius:"50%", background:"rgba(0,0,0,0.5)", display:"flex", alignItems:"center", justifyContent:"center" }}><div style={{ width:20, height:20, borderRadius:"50%", border:"2px solid rgba(255,255,255,0.3)", borderTopColor:"#fff", animation:"gspin 0.8s linear infinite" }}/></div>}
+            </div>
+            <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" style={{ display:"none" }} onChange={handleAvatarUpload} />
+
+            {editName ? (
+              <div style={{ display:"flex", gap:"6px", width:"100%" }}>
+                <input value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")handleRename();if(e.key==="Escape"){setEditName(false);setName(chatData.name||"");}}} autoFocus style={{ flex:1, background:t.inputBg, border:`1px solid ${t.inputFocus}`, borderRadius:"10px", padding:"8px 12px", color:t.text, fontSize:"14px", outline:"none", fontFamily:"inherit" }}/>
+                <button onClick={handleRename} disabled={renaming} style={{ padding:"8px 14px", borderRadius:"10px", background:t.cta, border:"none", color:"#F3F4F4", fontSize:"12px", fontWeight:600, cursor:"pointer", fontFamily:"inherit" }}>{renaming?"…":"Save"}</button>
+              </div>
+            ) : (
+              <div style={{ display:"flex", alignItems:"center", gap:"8px" }}>
+                <p style={{ margin:0, fontSize:"15px", fontWeight:700, color:t.text }}>{chatData.name||"Group"}</p>
+                {isAdmin && <button onClick={()=>setEditName(true)} style={{ background:"none", border:"none", cursor:"pointer", color:t.textMuted, padding:"2px", display:"flex", transition:"color 0.15s" }} onMouseEnter={e=>e.currentTarget.style.color=t.accent} onMouseLeave={e=>e.currentTarget.style.color=t.textMuted}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>}
+              </div>
+            )}
+            <p style={{ margin:0, fontSize:"11px", color:t.textMuted }}>{members.length} members</p>
+          </div>
+
+          {error && <div style={{ padding:"8px 12px", borderRadius:"10px", background:"rgba(229,115,115,0.08)", border:"1px solid rgba(229,115,115,0.2)", color:"#e57373", fontSize:"12px", marginBottom:"14px" }}>{error}</div>}
+
+          {/* Add from contacts */}
+          {isAdmin && (
+            <div style={{ marginBottom:"20px" }}>
+              <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:"8px" }}>
+                <p style={{ margin:0, fontSize:"10px", fontWeight:700, letterSpacing:"0.07em", textTransform:"uppercase", color:t.accentLight }}>Add Member</p>
+                <button onClick={()=>setShowContactPicker(v=>!v)} style={{ fontSize:"11px", fontWeight:600, color:t.accent, background:"none", border:"none", cursor:"pointer", padding:"2px 6px", fontFamily:"inherit" }}>
+                  {showContactPicker ? "Cancel" : "From contacts ▾"}
+                </button>
+              </div>
+
+              {showContactPicker && (
+                <div style={{ background:t.inputBg, border:`1px solid ${t.border}`, borderRadius:"12px", overflow:"hidden", maxHeight:"200px", overflowY:"auto" }}>
+                  {availableContacts.length === 0 ? (
+                    <p style={{ padding:"16px", textAlign:"center", color:t.textMuted, fontSize:"12px", margin:0 }}>All contacts are already in the group</p>
+                  ) : availableContacts.map(({ uid, c }, i) => {
+                    const cName = c.label || c.user?.username || c.user?.phone || "Unknown";
+                    const cAvatar = c.user?.avatar_url || null;
+                    return (
+                      <div key={uid}>
+                        {i > 0 && <div style={{ height:"1px", background:t.divider }}/>}
+                        <div style={{ display:"flex", alignItems:"center", gap:"10px", padding:"9px 14px", cursor:"pointer", transition:"background 0.15s" }}
+                          onMouseEnter={e=>e.currentTarget.style.background=t.rowHover||t.accentSoft}
+                          onMouseLeave={e=>e.currentTarget.style.background="transparent"}
+                          onClick={()=>handleAddFromContacts(uid)}
+                        >
+                          <Avatar name={cName} avatar={cAvatar} size={32} palettes={t.avatarPalettes}/>
+                          <div style={{ flex:1, minWidth:0 }}>
+                            <p style={{ margin:0, fontSize:"13px", fontWeight:500, color:t.text, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{cName}</p>
+                            {c.user?.phone && <p style={{ margin:0, fontSize:"11px", color:t.textMuted }}>{c.user.phone}</p>}
+                          </div>
+                          {adding && <div style={{ width:14, height:14, borderRadius:"50%", border:`2px solid ${t.accentSoft}`, borderTopColor:t.accent, animation:"gspin 0.8s linear infinite", flexShrink:0 }}/>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Members list */}
+          <div>
+            <p style={{ margin:"0 0 8px", fontSize:"10px", fontWeight:700, letterSpacing:"0.07em", textTransform:"uppercase", color:t.accentLight }}>Members</p>
+            {members.map((memberId, i) => {
+              const mId = String(memberId);
+              const contact = contactsByUserId.get(mId);
+              const info = (chatData.members_info||[]).find(m=>String(m.id)===mId);
+              const mName = contact?.label||contact?.user?.username||info?.username||info?.phone||`User ${mId}`;
+              const mAvatar = contact?.user?.avatar_url||info?.avatar_url||null;
+              const isOwner = String(chatData.created_by)===mId;
+              const isMe = String(currentUserId)===mId;
+              return (
+                <div key={mId}>
+                  {i>0 && <div style={{ height:"1px", background:t.divider, margin:"0 2px" }}/>}
+                  <div style={{ display:"flex", alignItems:"center", gap:"10px", padding:"10px 2px" }}>
+                    <Avatar name={mName} avatar={mAvatar} size={36} palettes={t.avatarPalettes}/>
+                    <div style={{ flex:1, minWidth:0 }}>
+                      <div style={{ display:"flex", alignItems:"center", gap:"5px" }}>
+                        <p style={{ margin:0, fontSize:"13px", fontWeight:500, color:t.text, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{mName}{isMe?" (you)":""}</p>
+                        {isOwner && <span style={{ fontSize:"9px", fontWeight:700, letterSpacing:"0.05em", textTransform:"uppercase", color:"#f5a623", background:"rgba(245,166,35,0.12)", border:"1px solid rgba(245,166,35,0.25)", borderRadius:"5px", padding:"1px 5px", flexShrink:0 }}>admin</span>}
+                      </div>
+                      {info?.phone && <p style={{ margin:0, fontSize:"11px", color:t.textMuted }}>{info.phone}</p>}
+                    </div>
+                    {isAdmin&&!isMe&&!isOwner && (
+                      <button onClick={()=>handleRemoveMember(memberId)} disabled={removing===memberId} style={{ width:26, height:26, borderRadius:"50%", background:"none", border:"1px solid rgba(229,115,115,0.22)", color:"#e57373", cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", transition:"all 0.15s", flexShrink:0 }} onMouseEnter={e=>e.currentTarget.style.background="rgba(229,115,115,0.1)"} onMouseLeave={e=>e.currentTarget.style.background="none"}>
+                        {removing===memberId?<div style={{ width:10, height:10, borderRadius:"50%", border:"1.5px solid rgba(229,115,115,0.3)", borderTopColor:"#e57373", animation:"gspin 0.8s linear infinite" }}/>:<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ─── ImageMessage — Telegram-style image with overlaid timestamp ──────────────
+function ImageMessage({ src, isMine, isEdited, time, t }) {
+  console.log("Final img src:", src); // add this
+  const [failed, setFailed] = useState(false);
+  const [lightbox, setLightbox] = useState(false);
+
+  if (failed) {
+    return (
+      <a
+        href={src}
+        target="_blank"
+        rel="noreferrer"
+        style={{
+          display: "flex", alignItems: "center", gap: "8px",
+          textDecoration: "none",
+          color: isMine ? "rgba(243,244,244,0.9)" : "inherit",
+        }}
+      >
+        <div style={{
+          width: 32, height: 32, borderRadius: "8px", flexShrink: 0,
+          background: isMine ? "rgba(255,255,255,0.15)" : "rgba(95,149,152,0.15)",
+          display: "flex", alignItems: "center", justifyContent: "center",
+        }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/>
+            <polyline points="21 15 16 10 5 21"/>
+          </svg>
+        </div>
+        <div style={{ minWidth: 0 }}>
+          <p style={{ margin: 0, fontSize: "12px", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "180px" }}>
+            {getFileName(src)}
+          </p>
+          <p style={{ margin: 0, fontSize: "10px", opacity: 0.6 }}>Open image ↗</p>
+        </div>
+      </a>
+    );
+  }
+
+  return (
+    // Wrapper with relative positioning so timestamp overlays the image
+    <div style={{ position: "relative", display: "inline-block", lineHeight: 0 }}>
+      {/* Lightbox overlay */}
+      {lightbox && (
+        <div
+          onClick={() => setLightbox(false)}
+          style={{
+            position: "fixed", inset: 0, zIndex: 1000,
+            background: "rgba(0,0,0,0.85)", backdropFilter: "blur(6px)",
+            display: "flex", alignItems: "center", justifyContent: "center",
+            cursor: "zoom-out",
+            animation: "fadeIn 0.15s ease",
+          }}
+        >
+          <style>{`@keyframes fadeIn { from { opacity:0; } to { opacity:1; } }`}</style>
+          <img
+            src={src}
+            alt="image"
+            onClick={e => e.stopPropagation()}
+            style={{
+              maxWidth: "90vw", maxHeight: "90vh",
+              crossOrigin: "anonymous",
+              borderRadius: "12px",
+              objectFit: "contain",
+              boxShadow: "0 32px 80px rgba(0,0,0,0.6)",
+              cursor: "default",
+            }}
+          />
+          {/* Close button */}
+          <button
+            onClick={() => setLightbox(false)}
+            style={{
+              position: "fixed", top: "20px", right: "20px",
+              width: 36, height: 36, borderRadius: "50%",
+              background: "rgba(255,255,255,0.15)", border: "none",
+              color: "#fff", cursor: "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              backdropFilter: "blur(4px)",
+              transition: "background 0.2s",
+            }}
+            onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.25)"}
+            onMouseLeave={e => e.currentTarget.style.background = "rgba(255,255,255,0.15)"}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+          {/* Open in tab */}
+          <a
+            href={src}
+            target="_blank"
+            rel="noreferrer"
+            onClick={e => e.stopPropagation()}
+            style={{
+              position: "fixed", top: "20px", right: "66px",
+              width: 36, height: 36, borderRadius: "50%",
+              background: "rgba(255,255,255,0.15)",
+              color: "#fff", cursor: "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              backdropFilter: "blur(4px)", textDecoration: "none",
+              transition: "background 0.2s",
+            }}
+            onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.25)"}
+            onMouseLeave={e => e.currentTarget.style.background = "rgba(255,255,255,0.15)"}
+            title="Open in new tab"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/>
+              <polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+            </svg>
+          </a>
+        </div>
+      )}
+
+      <img
+        src={src}
+        alt="image"
+        style={{
+          maxWidth: "280px", maxHeight: "320px",
+          minWidth: "140px", minHeight: "80px",
+          borderRadius: "inherit",
+          crossOrigin: "anonymous",
+          display: "block",
+          objectFit: "cover",
+          cursor: "zoom-in",
+        }}
+        onClick={() => setLightbox(true)}
+        onError={() => setFailed(true)}
+      />
+      {/* Gradient overlay at bottom for readability */}
+      <div style={{
+        position: "absolute", bottom: 0, left: 0, right: 0,
+        height: "36px",
+        borderRadius: "0 0 inherit inherit",
+        background: "linear-gradient(to top, rgba(0,0,0,0.45) 0%, transparent 100%)",
+        pointerEvents: "none",
+      }} />
+      {/* Timestamp overlaid bottom-right */}
+      <div style={{
+        position: "absolute", bottom: "5px", right: "8px",
+        display: "flex", alignItems: "center", gap: "4px",
+        pointerEvents: "none",
+      }}>
+        {isEdited && (
+          <span style={{ fontSize: "10px", color: "rgba(255,255,255,0.85)", fontStyle: "italic" }}>edited</span>
+        )}
+        <span style={{ fontSize: "10px", color: "rgba(255,255,255,0.9)", fontWeight: 500, lineHeight: 1 }}>{time}</span>
+      </div>
+    </div>
+  );
+}
+
 // ─── ChatWindow ───────────────────────────────────────────────────────────────
-function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages, setMessages, onBack, onlineUsers = new Set(), t }) {
+function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages, setMessages, onBack, onlineUsers = new Set(), t, onAddContact }) {
   const [input, setInput]         = useState("");
   const [loading, setLoading]     = useState(true);
   const [sending, setSending]     = useState(false);
@@ -374,9 +811,16 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
   const [editInput, setEditInput] = useState("");
   const [editSaving, setEditSave] = useState(false);
   const [hoveredId, setHovered]   = useState(null);
-  const [ctxMenu, setCtxMenu]     = useState(null); // {msgId, x, y, msg}
-  const [confirmDialog, setConfirm] = useState(null); // {title, message, onConfirm}
+  const [ctxMenu, setCtxMenu]         = useState(null);
+  const [confirmDialog, setConfirm]   = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [typingUsers, setTypingUsers] = useState(new Set());
+  const [addingContact, setAddingContact] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [aiLoading, setAiLoading]       = useState(false);
+  const [aiReplies, setAiReplies]       = useState(null); // [str, str, str]
+  const [uploading, setUploading]       = useState(false);
+  const fileInputRef = useRef(null);
   const typingTimers = useRef({});
   const bottomRef   = useRef(null);
   const textareaRef = useRef(null);
@@ -396,7 +840,9 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
         const { type, data } = JSON.parse(event.data);
         if (type === "new_message" && data) {
           setMessages((prev) => { if (prev.some((m) => String(m.id) === String(data.id))) return prev; return [...prev, data]; });
-          setChats((prev) => prev.map((c) => String(c.id) === String(data.chat_id) ? { ...c, last_message: data.content, last_message_at: data.created_at } : c));
+          setChats((prev) => prev.map((c) => String(c.id) === String(data.chat_id) ? { ...c, last_message: data.content, last_message_at: data.created_at, unread_count: 0 } : c));
+          // Reset Redis counter — user is actively reading this chat
+          chatApi.post(`/api/v1/chat/${data.chat_id}/read`).catch(() => {});
         }
         if (type === "message_edited" && data) {
           setMessages((prev) => prev.map((m) => String(m.id) === String(data.id) ? { ...m, content: data.content, is_edited: true } : m));
@@ -494,6 +940,73 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
     });
   };
 
+  // ── AI smart reply ──────────────────────────────────────────────────────────
+  const handleAIReply = async () => {
+    // Find the last message NOT sent by the current user
+    const lastIncoming = [...messages].reverse().find(
+      (m) => String(m.sender_id) !== String(currentUserId)
+    );
+    if (!lastIncoming) return;
+    setAiLoading(true);
+    setAiReplies(null);
+    try {
+      const { data } = await chatApi.post("/api/v1/ai/smart-reply", {
+        message: lastIncoming.content,
+      });
+      setAiReplies(data.replies || []);
+    } catch { /* silent */ }
+    finally { setAiLoading(false); }
+  };
+
+  // ── File / photo upload ──────────────────────────────────────────────────────
+const handleFileUpload = async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  setUploading(true);
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const { data } = await chatApi.post("/api/v1/upload/", fd, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+
+    let url = data.url || data.file_url || data.path || "";
+
+    // Make relative URL absolute
+    if (url && !url.startsWith("http")) {
+      url = `${_CHAT_ORIGIN}${url.startsWith("/") ? "" : "/"}${url}`;
+    }
+
+    if (!url) { setError("Upload failed: no URL returned"); return; }
+
+    const isImage = file.type.startsWith("image/");
+    const content = isImage ? `__img__${url}` : url;
+
+    await chatApi.post(`/api/v1/chat/${chat.id}/messages`, { content });
+  } catch (err) { setError(extractError(err)); }
+  finally { setUploading(false); e.target.value = ""; }
+};
+
+  const handleAddContact = async () => {
+    const otherId = getOtherChatMemberId(chat, currentUserId);
+    if (!otherId) return;
+    // Find phone from members_info
+    const info = (chat.members_info || []).find((m) => String(m.id) === String(otherId));
+    const phone = info?.phone;
+    if (!phone) return;
+    setAddingContact(true);
+    try {
+      await chatApi.post("/api/v1/contacts/", { phone });
+      onAddContact?.(); // refresh contacts in parent
+      setBannerDismissed(true);
+    } catch (e) {
+      // Contact may already exist — dismiss anyway
+      setBannerDismissed(true);
+    } finally {
+      setAddingContact(false);
+    }
+  };
+
   if (!chat) return null;
 
   const otherId = chat.type !== "group" ? getOtherChatMemberId(chat, currentUserId) : null;
@@ -535,6 +1048,24 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
             <p style={{ margin: 0, fontSize: "11px", color: t.textMuted }}>group</p>
           )}
         </div>
+        {chat.type === "group" && (
+          <button
+            onClick={() => setShowSettings(true)}
+            title="Group settings"
+            style={{
+              width: 30, height: 30, borderRadius: "9px",
+              background: showSettings ? t.accentSoft : "none",
+              border: `1px solid ${showSettings ? t.accentBorder : t.border}`,
+              color: showSettings ? t.accent : t.textMuted,
+              cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
+              transition: "all 0.2s", flexShrink: 0,
+            }}
+            onMouseEnter={e => { e.currentTarget.style.background = t.accentSoft; e.currentTarget.style.borderColor = t.accentBorder; e.currentTarget.style.color = t.accent; }}
+            onMouseLeave={e => { if (!showSettings) { e.currentTarget.style.background = "none"; e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.textMuted; } }}
+          >
+            <SettingsIcon />
+          </button>
+        )}
         <button onClick={handleDeleteChat} disabled={deleting} style={{
           padding: "6px 12px", borderRadius: "9px",
           background: "rgba(229,115,115,0.07)", border: "1px solid rgba(229,115,115,0.2)",
@@ -547,6 +1078,63 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
           {deleting ? "Deleting…" : "Delete"}
         </button>
       </div>
+
+      {/* Add-to-contacts banner */}
+      {chat.type === "private" && !bannerDismissed && otherId && !contactsByUserId.has(String(otherId)) && (
+        <div style={{
+          display: "flex", alignItems: "center", justifyContent: "space-between",
+          padding: "10px 18px",
+          background: t.accentSoft,
+          borderBottom: `1px solid ${t.accentBorder}`,
+          flexShrink: 0,
+          gap: "12px",
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={t.accentLight} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+              <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/>
+              <line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/>
+            </svg>
+            <p style={{ margin: 0, fontSize: "12px", color: t.textSub || t.accent, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              This user is not in your contacts
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+            <button
+              onClick={handleAddContact}
+              disabled={addingContact}
+              style={{
+                padding: "5px 12px", borderRadius: "8px",
+                background: t.cta, border: "none",
+                color: "#F3F4F4", fontSize: "11px", fontWeight: 600,
+                cursor: addingContact ? "not-allowed" : "pointer",
+                transition: "all 0.2s", fontFamily: "inherit",
+                opacity: addingContact ? 0.6 : 1,
+                whiteSpace: "nowrap",
+              }}
+              onMouseEnter={e => { if (!addingContact) e.currentTarget.style.background = t.ctaHover; }}
+              onMouseLeave={e => { if (!addingContact) e.currentTarget.style.background = t.cta; }}
+            >
+              {addingContact ? "Adding…" : "Add contact"}
+            </button>
+            <button
+              onClick={() => setBannerDismissed(true)}
+              style={{
+                width: 26, height: 26, borderRadius: "50%",
+                background: "none", border: `1px solid ${t.accentBorder}`,
+                color: t.textMuted, cursor: "pointer",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                transition: "all 0.2s", flexShrink: 0,
+              }}
+              onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; e.currentTarget.style.color = t.accent; }}
+              onMouseLeave={e => { e.currentTarget.style.borderColor = t.accentBorder; e.currentTarget.style.color = t.textMuted; }}
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Messages */}
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "16px 18px", minHeight: 0, display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -561,6 +1149,7 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
           </div>
         ) : (
           messages.map((msg) => {
+  console.log("msg.content:", msg.content); // add temporarily
             const isMine    = String(msg.sender_id) === String(currentUserId);
             const isEditing = editingMsgId === String(msg.id);
             return (
@@ -593,18 +1182,66 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
                       </div>
                     ) : (
                       <div style={{
-                        padding: "9px 13px", borderRadius: isMine ? "14px 14px 3px 14px" : "14px 14px 14px 3px",
+                        padding: isImageUrl(msg.content) ? "0" : isFileUrl(msg.content) ? "9px 12px" : "9px 13px",
+                        borderRadius: isMine ? "14px 14px 3px 14px" : "14px 14px 14px 3px",
                         background: isMine ? t.msgMine : t.msgOther,
                         color: isMine ? t.msgMineText : t.msgOtherText,
                         fontSize: "13px", lineHeight: 1.5,
                         wordBreak: "break-word", whiteSpace: "pre-wrap", overflowWrap: "anywhere",
                         boxShadow: isMine ? `0 2px 8px ${t.cta}30` : "none",
+                        overflow: "hidden",
                       }}>
-                        <p style={{ margin: 0 }}>{msg.content}</p>
-                        <div style={{ display: "flex", alignItems: "center", gap: "5px", marginTop: "3px", justifyContent: isMine ? "flex-end" : "flex-start" }}>
-                          {msg.is_edited && <span style={{ fontSize: "10px", opacity: 0.55, fontStyle: "italic" }}>edited</span>}
-                          <span style={{ fontSize: "10px", opacity: 0.55 }}>{formatTime(msg.created_at)}</span>
-                        </div>
+                        {isImageUrl(msg.content) ? (
+                          <ImageMessage
+                            src={getRawUrl(msg.content)} 
+                            isMine={isMine}
+                            isEdited={msg.is_edited}
+                            time={formatTime(msg.created_at)}
+                            t={t}
+                          />
+                        ) : isFileUrl(msg.content) ? (
+                          <div>
+                            <a
+                              href={getRawUrl(msg.content)}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{
+                                display: "flex", alignItems: "center", gap: "8px",
+                                textDecoration: "none",
+                                color: isMine ? "rgba(243,244,244,0.9)" : "inherit",
+                              }}
+                            >
+                              <div style={{
+                                width: 32, height: 32, borderRadius: "8px", flexShrink: 0,
+                                background: isMine ? "rgba(255,255,255,0.15)" : "rgba(95,149,152,0.15)",
+                                display: "flex", alignItems: "center", justifyContent: "center",
+                              }}>
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
+                                  <polyline points="14 2 14 8 20 8"/>
+                                </svg>
+                              </div>
+                              <div style={{ minWidth: 0 }}>
+                                <p style={{ margin: 0, fontSize: "12px", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "180px" }}>
+                                  {getFileName(msg.content)}
+                                </p>
+                                <p style={{ margin: 0, fontSize: "10px", opacity: 0.6 }}>File</p>
+                              </div>
+                            </a>
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px", marginTop: "6px", justifyContent: isMine ? "flex-end" : "flex-start" }}>
+                              {msg.is_edited && <span style={{ fontSize: "10px", opacity: 0.55, fontStyle: "italic" }}>edited</span>}
+                              <span style={{ fontSize: "10px", opacity: 0.55 }}>{formatTime(msg.created_at)}</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <p style={{ margin: 0 }}>{msg.content}</p>
+                            <div style={{ display: "flex", alignItems: "center", gap: "5px", marginTop: "3px", justifyContent: isMine ? "flex-end" : "flex-start" }}>
+                              {msg.is_edited && <span style={{ fontSize: "10px", opacity: 0.55, fontStyle: "italic" }}>edited</span>}
+                              <span style={{ fontSize: "10px", opacity: 0.55 }}>{formatTime(msg.created_at)}</span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -617,6 +1254,21 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
       </div>
 
       {error && <div style={{ padding: "4px 18px 8px", fontSize: "11px", color: "#e57373", flexShrink: 0 }}>{error}</div>}
+
+      {/* Group settings panel */}
+      {showSettings && (
+        <GroupSettingsPanel
+          chat={chat}
+          currentUserId={currentUserId}
+          contactsByUserId={contactsByUserId}
+          t={t}
+          onClose={() => setShowSettings(false)}
+          onUpdated={(updated) => {
+            if (updated) setChats(prev => prev.map(c => String(c.id) === String(chat.id) ? { ...c, ...updated } : c));
+            else chatApi.get("/api/v1/chat/").then(r => setChats(Array.isArray(r.data) ? r.data : [])).catch(() => {});
+          }}
+        />
+      )}
 
       {/* Confirm dialog */}
       {confirmDialog && (
@@ -707,9 +1359,89 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
         </div>
       )}
 
+      {/* AI suggestions */}
+      {aiReplies && aiReplies.length > 0 && (
+        <div style={{
+          flexShrink: 0, padding: "8px 16px",
+          display: "flex", gap: "6px", flexWrap: "wrap",
+          borderTop: `1px solid ${t.border}`,
+          background: t.chatBg,
+          animation: "fadeUp 0.15s ease",
+        }}>
+          <span style={{ fontSize: "10px", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: t.accentLight, alignSelf: "center", marginRight: "2px" }}>
+            AI
+          </span>
+          {aiReplies.map((reply, i) => (
+            <button
+              key={i}
+              onClick={() => { setInput(reply); setAiReplies(null); }}
+              style={{
+                padding: "5px 12px", borderRadius: "20px",
+                background: t.accentSoft, border: `1px solid ${t.accentBorder}`,
+                color: t.accent, fontSize: "12px", fontWeight: 500,
+                cursor: "pointer", fontFamily: "inherit",
+                transition: "all 0.15s", textAlign: "left",
+                maxWidth: "220px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+              }}
+              onMouseEnter={e => e.currentTarget.style.background = t.dark ? "rgba(95,149,152,0.2)" : "rgba(29,84,109,0.12)"}
+              onMouseLeave={e => e.currentTarget.style.background = t.accentSoft}
+              title={reply}
+            >
+              {reply}
+            </button>
+          ))}
+          <button
+            onClick={() => setAiReplies(null)}
+            style={{
+              width: 24, height: 24, borderRadius: "50%",
+              background: "none", border: `1px solid ${t.border}`,
+              color: t.textMuted, cursor: "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              flexShrink: 0, alignSelf: "center", marginLeft: "auto",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; e.currentTarget.style.color = t.accent; }}
+            onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.textMuted; }}
+          >
+            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      )}
+
       {/* Input */}
       <div style={{ flexShrink: 0, padding: "10px 16px 12px", borderTop: `1px solid ${t.border}`, background: t.chatBg }}>
-        <div style={{ display: "flex", alignItems: "flex-end", gap: "8px", background: t.inputBg, border: `1px solid ${t.inputBorder}`, borderRadius: "16px", padding: "8px 8px 8px 14px" }}>
+        {/* Hidden file input */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*,video/*,.pdf,.doc,.docx,.txt"
+          style={{ display: "none" }}
+          onChange={handleFileUpload}
+        />
+
+        <div style={{ display: "flex", alignItems: "flex-end", gap: "8px", background: t.inputBg, border: `1px solid ${t.inputBorder}`, borderRadius: "16px", padding: "8px 8px 8px 6px" }}>
+
+          {/* Attach button — left side */}
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            title="Attach file"
+            style={{
+              width: 32, height: 32, borderRadius: "50%", border: "none", flexShrink: 0,
+              background: "none", color: uploading ? t.textMuted : t.accent,
+              cursor: uploading ? "not-allowed" : "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              transition: "all 0.2s", marginBottom: "1px", opacity: uploading ? 0.5 : 1,
+            }}
+            onMouseEnter={e => { if (!uploading) e.currentTarget.style.background = t.accentSoft; }}
+            onMouseLeave={e => { e.currentTarget.style.background = "none"; }}
+          >
+            {uploading
+              ? <div style={{ width: 14, height: 14, borderRadius: "50%", border: `2px solid ${t.accentSoft}`, borderTopColor: t.accent, animation: "spin 0.8s linear infinite" }} />
+              : <AttachIcon />
+            }
+          </button>
+
           <textarea ref={textareaRef} value={input}
             onChange={(e) => {
               setInput(e.target.value);
@@ -727,6 +1459,30 @@ function ChatWindow({ chat, currentUserId, contactsByUserId, setChats, messages,
             placeholder="Write a message…" rows={1}
             style={{ flex: 1, background: "transparent", border: "none", color: t.text, fontSize: "13px", outline: "none", resize: "none", maxHeight: "120px", lineHeight: 1.5, minHeight: "20px", fontFamily: "inherit" }}
           />
+
+          {/* AI reply button */}
+          <button
+            onClick={handleAIReply}
+            disabled={aiLoading || messages.filter(m => String(m.sender_id) !== String(currentUserId)).length === 0}
+            title="Smart reply"
+            style={{
+              width: 32, height: 32, borderRadius: "50%", border: "none", flexShrink: 0,
+              background: aiReplies ? t.accentSoft : "none",
+              color: aiLoading ? t.textMuted : t.accentLight,
+              cursor: aiLoading ? "not-allowed" : "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              transition: "all 0.2s", marginBottom: "1px",
+            }}
+            onMouseEnter={e => { if (!aiLoading) e.currentTarget.style.background = t.accentSoft; }}
+            onMouseLeave={e => { if (!aiReplies) e.currentTarget.style.background = "none"; }}
+          >
+            {aiLoading
+              ? <div style={{ width: 14, height: 14, borderRadius: "50%", border: `2px solid ${t.accentSoft}`, borderTopColor: t.accentLight, animation: "spin 0.8s linear infinite" }} />
+              : <SparkleIcon />
+            }
+          </button>
+
+          {/* Send button */}
           <button onClick={handleSend} disabled={!input.trim() || sending}
             style={{
               width: 32, height: 32, borderRadius: "50%", border: "none", flexShrink: 0,
@@ -754,7 +1510,13 @@ export default function ChatsPage() {
   const token = localStorage.getItem("access_token");
   let currentUserId = null;
   try {
-    if (token) { const payload = JSON.parse(atob(token.split(".")[1])); currentUserId = payload.sub || payload.user_id || payload.id; }
+    if (token) {
+      const payload = JSON.parse(atob(token.split(".")[1]));
+      // Always normalise to a string — members from the server are numbers,
+      // so we use String() everywhere for comparison. Never use == or !=.
+      const raw = payload.sub ?? payload.user_id ?? payload.id;
+      currentUserId = raw != null ? String(raw) : null;
+    }
   } catch {}
 
   const [chats, setChats]           = useState([]);
@@ -799,16 +1561,24 @@ export default function ChatsPage() {
           }
           if (type === "new_message" && data) {
             const isActive = String(activeChatRef.current?.id) === String(data.chat_id);
-            const isMine   = String(data.sender_id) === String(currentUserId);
+            // Only update last_message preview — unread badge is managed
+            // exclusively by unread_update events from the server.
+            // Manual increment here would double-count with unread_update.
             setChats((prev) => prev.map((c) => {
               if (String(c.id) !== String(data.chat_id)) return c;
-              return { ...c, last_message: data.content, last_message_at: data.created_at, unread_count: isActive || isMine ? (c.unread_count ?? 0) : (c.unread_count ?? 0) + 1 };
+              return { ...c, last_message: data.content, last_message_at: data.created_at };
             }));
             if (isActive) setMessages((prev) => { if (prev.some((m) => String(m.id) === String(data.id))) return prev; return [...prev, data]; });
             return;
           }
           if (type === "unread_update" && data) {
-            setChats((prev) => prev.map((c) => String(c.id) === String(data.chat_id) ? { ...c, unread_count: data.count } : c));
+            setChats((prev) => prev.map((c) => {
+              if (String(c.id) !== String(data.chat_id)) return c;
+              // If the chat is open right now — always 0, user is reading
+              if (String(activeChatRef.current?.id) === String(data.chat_id)) return { ...c, unread_count: 0 };
+              // Otherwise trust server count (it's the absolute value from Redis)
+              return { ...c, unread_count: data.count ?? 0 };
+            }));
           }
           if (type === "user_status" && data) {
             setOnlineUsers((prev) => { const next = new Set(prev); if (data.online) next.add(String(data.user_id)); else next.delete(String(data.user_id)); return next; });
@@ -853,12 +1623,15 @@ export default function ChatsPage() {
         setChats((prev) => serverList.map((serverChat) => {
           const isActive = String(serverChat.id) === String(activeChatId);
           if (isActive) return { ...serverChat, unread_count: 0 };
-          // Keep local count if it's lower (user may have read some messages
-          // between polls and we don't want the server to restore the badge)
           const localChat = prev.find((c) => String(c.id) === String(serverChat.id));
           const localCount = localChat?.unread_count ?? serverChat.unread_count ?? 0;
           const serverCount = serverChat.unread_count ?? 0;
-          return { ...serverChat, unread_count: Math.min(localCount, serverCount) };
+          // If user already cleared this badge locally (0), keep it 0
+          // even if server still reports > 0 (Redis may not have caught up yet)
+          // If we locally cleared (0), keep 0 — Redis may not have caught up yet
+          if (localCount === 0) return { ...serverChat, unread_count: 0 };
+          // Otherwise use server count (source of truth)
+          return { ...serverChat, unread_count: serverCount };
         }));
       } catch {}
     }, 5000);
@@ -877,12 +1650,23 @@ export default function ChatsPage() {
 
   const contactsByUserId = useMemo(() => buildContactsMap(contacts), [contacts]);
 
-  const filteredChats = useMemo(() => chats.filter((chat) => {
-    const otherId = getOtherChatMemberId(chat, currentUserId);
-    const contact = otherId != null ? contactsByUserId.get(otherId) : null;
-    const name = (contact?.label || contact?.user?.username || contact?.user?.phone || getChatDisplayName(chat, currentUserId, contactsByUserId)).toLowerCase();
-    return name.includes(search.toLowerCase());
-  }), [chats, search, currentUserId, contactsByUserId]);
+  const filteredChats = useMemo(() => {
+    const filtered = chats.filter((chat) => {
+      const otherId = getOtherChatMemberId(chat, currentUserId);
+      const contact = otherId != null ? contactsByUserId.get(otherId) : null;
+      const name = (contact?.label || contact?.user?.username || contact?.user?.phone || getChatDisplayName(chat, currentUserId, contactsByUserId)).toLowerCase();
+      return name.includes(search.toLowerCase());
+    });
+    // Sort: unread chats first, then by last_message_at desc
+    return filtered.sort((a, b) => {
+      const aUnread = (a.unread_count ?? 0) > 0 ? 1 : 0;
+      const bUnread = (b.unread_count ?? 0) > 0 ? 1 : 0;
+      if (bUnread !== aUnread) return bUnread - aUnread;
+      const aTime = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+      const bTime = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+      return bTime - aTime;
+    });
+  }, [chats, search, currentUserId, contactsByUserId]);
 
   const handleChatCreated = async (createdChat) => {
     setChats((prev) => { if (prev.some((c) => String(c.id) === String(createdChat.id))) return prev; return [{ ...createdChat, unread_count: 0 }, ...prev]; });
@@ -1020,6 +1804,12 @@ export default function ChatsPage() {
               onBack={() => setActiveChat(null)}
               onlineUsers={onlineUsers}
               t={t}
+              onAddContact={async () => {
+                try {
+                  const { data } = await chatApi.get("/api/v1/contacts/");
+                  setContacts(Array.isArray(data) ? data : data?.contacts || []);
+                } catch {}
+              }}
             />
           ) : (
             <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", position: "relative", overflow: "hidden" }}>

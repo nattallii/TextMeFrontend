@@ -4,8 +4,9 @@ import AuthPage from "./pages/AuthPage";
 //import ChatsPage from "./pages/ChatsPage";
 import Chat from "./pages/Chat";
 import ContactsPage from "./pages/ContactsPage";
+import ForgotPassword from "./pages/ForgotPassword";
+import ResetPassword from "./pages/ResetPassword";
 import VerifyEmail from "./pages/VerifyEmail";
-import ProfilePage from "./pages/ProfilePage";
 
 import { Routes, Route, useNavigate } from "react-router-dom";
 
@@ -14,7 +15,8 @@ function App() {
     <Routes>
       <Route path="/" element={<AuthWrapper />} />
       <Route path="/verify" element={<VerifyEmail />} />
-      {/*<Route path="/profile" element={<ProfilePage />} />*/}
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password"  element={<ResetPassword />} />
       <Route path="/chats" element={<Chat/>} />
       <Route path="/contacts" element={<ContactsPage />} />
     </Routes>
